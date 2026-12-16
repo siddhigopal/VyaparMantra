@@ -1,0 +1,6 @@
+{
+  "name": "VyaparMantra",
+  "description": "Smart Business. Smarter Decisions. Manage Billing, Track Accounts, and Analyze Growth — All in One Place.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

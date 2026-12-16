@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile storing role and workspace metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "accountant", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "businessName", "email", "role", "createdAt"]
+    },
+    "BusinessTransaction": {
+      "title": "BusinessTransaction",
+      "description": "Sales, expense, purchase, or udhaar ledger entry owned by a Business Owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["sale", "expense", "purchase", "udhaar"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "pending", "overdue"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "title", "partyName", "category", "amount", "status", "date", "createdAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Retail inventory product owned by a Business Owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "quantity": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "unitsSold": { "type": "number" },
+        "growthPct": { "type": "number" },
+        "imageKey": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "sku", "quantity", "reorderLevel", "unitPrice", "unitsSold", "growthPct", "updatedAt"]
+    },
+    "AccountantClient": {
+      "title": "AccountantClient",
+      "description": "Client business managed by an Accountant.",
+      "type": "object",
+      "properties": {
+        "accountantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gstin": { "type": "string", "maxLength": 15 },
+        "status": { "type": "string", "enum": ["active", "pending", "inactive"] },
+        "monthlyRevenue": { "type": "number" },
+        "monthlyExpenses": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountantId", "businessName", "contactName", "gstin", "status", "monthlyRevenue", "monthlyExpenses", "createdAt"]
+    },
+    "AccountantInvoice": {
+      "title": "AccountantInvoice",
+      "description": "Invoice queued for accountant review and GST verification.",
+      "type": "object",
+      "properties": {
+        "accountantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "flagged"] },
+        "gstComplete": { "type": "boolean" },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountantId", "invoiceNumber", "clientName", "amount", "verificationStatus", "gstComplete", "date", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile with role and workspace identity."
+    },
+    "/businesses/{ownerId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/BusinessTransaction" },
+      "description": "Financial transactions scoped strictly to the Business Owner."
+    },
+    "/businesses/{ownerId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Inventory catalog items scoped strictly to the Business Owner."
+    },
+    "/accountants/{accountantId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/AccountantClient" },
+      "description": "Client businesses managed by the Accountant."
+    },
+    "/accountants/{accountantId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/AccountantInvoice" },
+      "description": "Client invoices pending verification or verified by the Accountant."
+    }
+  }
+}

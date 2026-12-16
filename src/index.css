@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-handwriting: "Caveat", cursive;
+  --color-brand-purple: #5425B8;
+  --color-brand-dark: #321078;
+  --color-brand-lavender: #E9DEFF;
+  --color-brand-surface: #F7F3FF;
+  --color-brand-navy: #171638;
+  --color-brand-gold: #E9AD36;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    color: #171638;
+    background-color: #f7f3ff;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

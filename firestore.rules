@@ -1,0 +1,244 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'siddhigopal53@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isUserOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasRole(userId, expectedRole) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.role == expectedRole;
+    }
+
+    function isValidUserProfileCreate(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'businessName', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'businessName', 'email', 'role', 'createdAt']) &&
+        data.uid is string && data.uid == userId && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        (data.role in ['owner', 'accountant'] || (data.role == 'admin' && isAdmin())) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidUserProfileUpdate(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'businessName', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'businessName', 'email', 'role', 'createdAt']) &&
+        data.uid is string && data.uid == existing().uid && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
+        data.email is string && data.email == existing().email && data.email.size() <= 120 &&
+        data.role is string && data.role.size() <= 20 &&
+        data.createdAt == existing().createdAt;
+    }
+
+    function isValidBusinessTransaction(data, ownerId) {
+      return data.keys().hasAll(['ownerId', 'type', 'title', 'partyName', 'category', 'amount', 'status', 'date', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'type', 'title', 'partyName', 'category', 'amount', 'status', 'date', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == ownerId && data.ownerId.size() <= 128 &&
+        data.type in ['sale', 'expense', 'purchase', 'udhaar'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.status in ['paid', 'pending', 'overdue'] &&
+        data.date is string && data.date.size() == 10 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInventoryItem(data, ownerId) {
+      return data.keys().hasAll(['ownerId', 'name', 'sku', 'quantity', 'reorderLevel', 'unitPrice', 'unitsSold', 'growthPct', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'sku', 'quantity', 'reorderLevel', 'unitPrice', 'unitsSold', 'growthPct', 'imageKey', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == ownerId && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.reorderLevel is number && data.reorderLevel >= 0 &&
+        data.unitPrice is number && data.unitPrice > 0 &&
+        data.unitsSold is number && data.unitsSold >= 0 &&
+        data.growthPct is number &&
+        (!('imageKey' in data) || (data.imageKey is string && data.imageKey.size() <= 80)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAccountantClient(data, accountantId) {
+      return data.keys().hasAll(['accountantId', 'businessName', 'contactName', 'gstin', 'status', 'monthlyRevenue', 'monthlyExpenses', 'createdAt']) &&
+        data.keys().hasOnly(['accountantId', 'businessName', 'contactName', 'gstin', 'status', 'monthlyRevenue', 'monthlyExpenses', 'createdAt']) &&
+        data.accountantId is string && data.accountantId == accountantId && data.accountantId.size() <= 128 &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
+        data.contactName is string && data.contactName.size() >= 1 && data.contactName.size() <= 80 &&
+        data.gstin is string && data.gstin.size() <= 15 &&
+        data.status in ['active', 'pending', 'inactive'] &&
+        data.monthlyRevenue is number && data.monthlyRevenue >= 0 &&
+        data.monthlyExpenses is number && data.monthlyExpenses >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAccountantInvoice(data, accountantId) {
+      return data.keys().hasAll(['accountantId', 'invoiceNumber', 'clientName', 'amount', 'verificationStatus', 'gstComplete', 'date', 'createdAt']) &&
+        data.keys().hasOnly(['accountantId', 'invoiceNumber', 'clientName', 'amount', 'verificationStatus', 'gstComplete', 'date', 'createdAt']) &&
+        data.accountantId is string && data.accountantId == accountantId && data.accountantId.size() <= 128 &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
+        data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+        data.verificationStatus in ['pending', 'verified', 'flagged'] &&
+        data.gstComplete is bool &&
+        data.date is string && data.date.size() == 10 &&
+        data.createdAt is timestamp;
+    }
+
+    // Admin registry (only readable/writable by existing admins)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isUserOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // User Profiles
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isUserOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(userId) &&
+        isUserOwner(userId) && isValidUserProfileCreate(incoming(), userId);
+      allow update: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserProfileUpdate(incoming()) && (
+          isAdmin() ||
+          (isUserOwner(userId) && incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'businessName']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Business Owner Transactions
+    match /businesses/{ownerId}/transactions/{txId} {
+      allow get: if isValidId(ownerId) && isValidId(txId) &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+      allow list: if isSignedIn() && (
+        (request.auth.uid == ownerId && resource.data.ownerId == ownerId && hasRole(ownerId, 'owner')) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(ownerId) && isValidId(txId) &&
+        isValidBusinessTransaction(incoming(), ownerId) &&
+        incoming().createdAt == request.time &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+      allow update: if isVerifiedUser() && isValidId(ownerId) && isValidId(txId) &&
+        isValidBusinessTransaction(incoming(), ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (isUserOwner(ownerId) && hasRole(ownerId, 'owner') &&
+            existing().status != 'paid' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'amount', 'title']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(ownerId) && isValidId(txId) &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+    }
+
+    // Business Owner Inventory
+    match /businesses/{ownerId}/inventory/{itemId} {
+      allow get: if isValidId(ownerId) && isValidId(itemId) &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+      allow list: if isSignedIn() && (
+        (request.auth.uid == ownerId && resource.data.ownerId == ownerId && hasRole(ownerId, 'owner')) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(ownerId) && isValidId(itemId) &&
+        isValidInventoryItem(incoming(), ownerId) &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+      allow update: if isVerifiedUser() && isValidId(ownerId) && isValidId(itemId) &&
+        isValidInventoryItem(incoming(), ownerId) &&
+        incoming().ownerId == existing().ownerId &&
+        (
+          isAdmin() ||
+          (isUserOwner(ownerId) && hasRole(ownerId, 'owner') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'unitPrice', 'unitsSold', 'growthPct', 'reorderLevel', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(ownerId) && isValidId(itemId) &&
+        ((isUserOwner(ownerId) && hasRole(ownerId, 'owner')) || isAdmin());
+    }
+
+    // Accountant Clients
+    match /accountants/{accountantId}/clients/{clientId} {
+      allow get: if isValidId(accountantId) && isValidId(clientId) &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+      allow list: if isSignedIn() && (
+        (request.auth.uid == accountantId && resource.data.accountantId == accountantId && hasRole(accountantId, 'accountant')) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(accountantId) && isValidId(clientId) &&
+        isValidAccountantClient(incoming(), accountantId) &&
+        incoming().createdAt == request.time &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+      allow update: if isVerifiedUser() && isValidId(accountantId) && isValidId(clientId) &&
+        isValidAccountantClient(incoming(), accountantId) &&
+        incoming().accountantId == existing().accountantId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (isUserOwner(accountantId) && hasRole(accountantId, 'accountant') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'gstin', 'monthlyRevenue', 'monthlyExpenses']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(accountantId) && isValidId(clientId) &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+    }
+
+    // Accountant Invoices
+    match /accountants/{accountantId}/invoices/{invoiceId} {
+      allow get: if isValidId(accountantId) && isValidId(invoiceId) &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+      allow list: if isSignedIn() && (
+        (request.auth.uid == accountantId && resource.data.accountantId == accountantId && hasRole(accountantId, 'accountant')) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(accountantId) && isValidId(invoiceId) &&
+        isValidAccountantInvoice(incoming(), accountantId) &&
+        incoming().createdAt == request.time &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+      allow update: if isVerifiedUser() && isValidId(accountantId) && isValidId(invoiceId) &&
+        isValidAccountantInvoice(incoming(), accountantId) &&
+        incoming().accountantId == existing().accountantId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (isUserOwner(accountantId) && hasRole(accountantId, 'accountant') &&
+            existing().verificationStatus != 'verified' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'gstComplete']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(accountantId) && isValidId(invoiceId) &&
+        ((isUserOwner(accountantId) && hasRole(accountantId, 'accountant')) || isAdmin());
+    }
+  }
+}
