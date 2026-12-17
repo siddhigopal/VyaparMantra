@@ -448,24 +448,132 @@ export function OwnerDashboard({ user, authToken, onLogout }: OwnerDashboardProp
     },
   ];
 
-  const aiSummaryPayload = useMemo(
-    () => ({
-      dateRange,
-      totalSalesINR: metrics.totalSales,
-      totalExpensesINR: metrics.totalExpenses,
-      netProfitINR: metrics.netProfit,
-      pendingPaymentsINR: metrics.pendingPayments,
-      totalStockValueINR: metrics.totalStockValue,
-      lowStockCount: metrics.lowStockItems.length,
-      topProducts: topSellingProducts.map((p) => ({
-        name: p.name,
-        unitsSold: p.unitsSold,
-        growthPct: p.growthPct,
+  const aiSummaryPayload = useMemo(() => {
+    const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+    const weekCutoff = new Date();
+    weekCutoff.setDate(weekCutoff.getDate() - 7);
+    const weekCutoffStr = weekCutoff.toISOString().slice(0, 10);
+
+    const monthTxs = transactions.filter((t) => t.date.startsWith(currentMonthPrefix));
+    const weekTxs = transactions.filter((t) => t.date >= weekCutoffStr);
+
+    const calcTotals = (list: OwnerTransaction[]) => {
+      const sales = list.filter((t) => t.type === 'sale').reduce((s, t) => s + t.amount, 0);
+      const expenses = list.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+      const purchases = list.filter((t) => t.type === 'purchase').reduce((s, t) => s + t.amount, 0);
+      return {
+        salesINR: sales,
+        expensesINR: expenses,
+        purchasesINR: purchases,
+        totalOutflowINR: expenses + purchases,
+        netProfitINR: sales - (expenses + purchases),
+        transactionsCount: list.length,
+      };
+    };
+
+    const expenseByCategoryMap = new Map<string, { category: string; totalINR: number; count: number }>();
+    for (const t of transactions) {
+      if (t.type === 'expense' || t.type === 'purchase') {
+        const cur = expenseByCategoryMap.get(t.category) || {
+          category: t.category,
+          totalINR: 0,
+          count: 0,
+        };
+        cur.totalINR += t.amount;
+        cur.count += 1;
+        expenseByCategoryMap.set(t.category, cur);
+      }
+    }
+
+    const customerMap = new Map<
+      string,
+      { customerName: string; totalBilledINR: number; pendingDuesINR: number; transactionsCount: number }
+    >();
+    for (const t of transactions) {
+      if (t.type === 'sale' || t.type === 'udhaar') {
+        const cur = customerMap.get(t.partyName) || {
+          customerName: t.partyName,
+          totalBilledINR: 0,
+          pendingDuesINR: 0,
+          transactionsCount: 0,
+        };
+        if (t.type === 'sale') cur.totalBilledINR += t.amount;
+        if (t.status === 'pending' || t.status === 'overdue') cur.pendingDuesINR += t.amount;
+        cur.transactionsCount += 1;
+        customerMap.set(t.partyName, cur);
+      }
+    }
+
+    const unpaidAndOverdue = transactions
+      .filter((t) => t.status === 'pending' || t.status === 'overdue')
+      .map((t) => ({
+        title: t.title,
+        partyName: t.partyName,
+        type: t.type,
+        amountINR: t.amount,
+        status: t.status,
+        date: t.date,
+      }));
+
+    return {
+      selectedPeriodSummary: {
+        dateRange,
+        totalSalesINR: metrics.totalSales,
+        totalExpensesINR: metrics.totalExpenses,
+        netProfitINR: metrics.netProfit,
+        transactionsCount: filteredTransactions.length,
+      },
+      thisMonthSummary: {
+        month: currentMonthPrefix,
+        ...calcTotals(monthTxs),
+      },
+      thisWeekSummary: calcTotals(weekTxs),
+      allTimeSummary: {
+        ...calcTotals(transactions),
+        pendingPaymentsINR: metrics.pendingPayments,
+      },
+      inventoryOverview: {
+        totalStockValueINR: metrics.totalStockValue,
+        totalSkusCount: inventory.length,
+        lowStockCount: metrics.lowStockItems.length,
+        lowStockItems: metrics.lowStockItems.map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          quantityInStock: i.quantity,
+          reorderLevel: i.reorderLevel,
+          unitPriceINR: i.unitPrice,
+        })),
+        highestSellingProducts: topSellingProducts.map((p) => ({
+          name: p.name,
+          sku: p.sku,
+          unitsSold: p.unitsSold,
+          growthPct: p.growthPct,
+          unitPriceINR: p.unitPrice,
+          quantityInStock: p.quantity,
+        })),
+        inventoryCatalog: inventory.slice(0, 30).map((i) => ({
+          name: i.name,
+          sku: i.sku,
+          quantityInStock: i.quantity,
+          reorderLevel: i.reorderLevel,
+          unitPriceINR: i.unitPrice,
+          unitsSold: i.unitsSold,
+        })),
+      },
+      unpaidAndOverdueInvoices: unpaidAndOverdue,
+      expenseBreakdownByCategory: Array.from(expenseByCategoryMap.values()),
+      customerSummary: Array.from(customerMap.values()).slice(0, 20),
+      recentTransactions: transactions.slice(0, 25).map((t) => ({
+        type: t.type,
+        title: t.title,
+        partyName: t.partyName,
+        category: t.category,
+        amountINR: t.amount,
+        status: t.status,
+        date: t.date,
       })),
-      recentTransactionsCount: filteredTransactions.length,
-    }),
-    [dateRange, metrics, topSellingProducts, filteredTransactions.length],
-  );
+    };
+  }, [dateRange, metrics, topSellingProducts, filteredTransactions.length, transactions, inventory]);
 
   const sectionTransactions = useMemo(() => {
     if (activeNav === 'sales') return transactions.filter((t) => t.type === 'sale');
@@ -739,16 +847,20 @@ export function OwnerDashboard({ user, authToken, onLogout }: OwnerDashboardProp
                 <section className="xl:col-span-5">
                   <AiAssistantPanel
                     title="AI Business Assistant"
-                    subtitle="Ask in English or Hinglish about profit, stock, or dues"
+                    subtitle="Ask in English or Hinglish about sales, profit, stock, or dues"
                     suggestedPrompts={[
+                      'What are my total sales?',
+                      'Which products are low in stock?',
+                      'How much profit did I make this month?',
+                      'Show my highest-selling products.',
+                      'Which invoices are unpaid?',
                       'Mera is month ka total profit kitna hai?',
-                      'Which items are running low on stock?',
-                      'Summarize my pending payments.',
                     ]}
                     summaryPayload={aiSummaryPayload}
                     isDemoMode={isDemoMode}
                     authToken={authToken}
                     roleHeader="owner"
+                    storageKey={`vm_ai_chat_${user.id}_owner`}
                   />
                 </section>
               </div>
@@ -954,16 +1066,20 @@ export function OwnerDashboard({ user, authToken, onLogout }: OwnerDashboardProp
             <section className="max-w-3xl">
               <AiAssistantPanel
                 title="VyaparMantra AI Business Assistant"
-                subtitle="Real-time profit, GST, stock, and cashflow Q&A"
+                subtitle="Real-time sales, P&L, inventory, customer dues & growth insights"
                 suggestedPrompts={[
-                  'Mera is month ka total profit kitna hai?',
-                  'Which stock items need urgent reordering?',
-                  'Break down my pending udhaar and expenses.',
+                  'What are my total sales?',
+                  'Which products are low in stock?',
+                  'How much profit did I make this month?',
+                  'Show my highest-selling products.',
+                  'Which invoices are unpaid?',
+                  'Give me weekly business growth suggestions.',
                 ]}
                 summaryPayload={aiSummaryPayload}
                 isDemoMode={isDemoMode}
                 authToken={authToken}
                 roleHeader="owner"
+                storageKey={`vm_ai_chat_${user.id}_owner`}
                 expanded
               />
             </section>

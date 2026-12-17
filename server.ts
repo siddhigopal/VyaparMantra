@@ -39,6 +39,7 @@ import {
   updateOwnerTransactionStatus,
 } from './server/data.ts';
 import {
+  AiServiceError,
   type BusinessContextPayload,
   generateAccountantAiInsights,
   runBusinessAssistantChat,
@@ -523,17 +524,66 @@ app.post('/api/ai/chat', requireRole(['owner', 'accountant', 'admin']), async (r
   const body = req.body as Record<string, unknown> | undefined;
   const question = typeof body?.['question'] === 'string' ? body['question'].trim() : '';
   const isDemoMode = Boolean(body?.['isDemoMode']);
-  const summary =
-    body?.['summary'] && typeof body['summary'] === 'object'
+  const clientSummary =
+    body?.['summary'] && typeof body['summary'] === 'object' && !Array.isArray(body['summary'])
       ? (body['summary'] as Record<string, unknown>)
       : {};
-  const history = Array.isArray(body?.['history'])
-    ? (body['history'] as Array<{ role: 'user' | 'assistant'; text: string }>)
-    : [];
+  const rawHistory = Array.isArray(body?.['history']) ? body['history'] : [];
+  const history = rawHistory
+    .filter(
+      (item): item is { role: 'user' | 'assistant'; text: string } =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        ((item as { role?: unknown }).role === 'user' || (item as { role?: unknown }).role === 'assistant') &&
+        typeof (item as { text?: unknown }).text === 'string',
+    )
+    .slice(-12)
+    .map((item) => ({
+      role: item.role,
+      text: item.text.slice(0, 2000),
+    }));
 
-  if (!question || question.length > 600) {
-    res.status(400).json({ error: 'Please enter a concise question (1–600 characters).' });
+  if (!question || question.length > 1000) {
+    res.status(400).json({ error: 'Please enter a question between 1 and 1000 characters.' });
     return;
+  }
+
+  let mergedSummary: Record<string, unknown> = { ...clientSummary };
+
+  // When in live mode, supplement client snapshot with authoritative server-side records if present
+  if (!isDemoMode) {
+    if (req.authUser!.role === 'owner') {
+      const dbData = getOwnerData(req.authUser!.id);
+      if (dbData.transactions.length > 0 || dbData.inventory.length > 0) {
+        mergedSummary = {
+          ...mergedSummary,
+          serverDatabaseRecords: {
+            transactionsCount: dbData.transactions.length,
+            inventoryCount: dbData.inventory.length,
+            transactions: dbData.transactions.slice(0, 40),
+            inventory: dbData.inventory.slice(0, 40),
+          },
+        };
+      }
+    } else if (req.authUser!.role === 'accountant') {
+      const dbData = getAccountantData(req.authUser!.id);
+      if (dbData.clients.length > 0 || dbData.invoices.length > 0) {
+        mergedSummary = {
+          ...mergedSummary,
+          serverDatabaseRecords: {
+            clientsCount: dbData.clients.length,
+            invoicesCount: dbData.invoices.length,
+            clients: dbData.clients.slice(0, 40),
+            invoices: dbData.invoices.slice(0, 40),
+          },
+        };
+      }
+    } else if (req.authUser!.role === 'admin') {
+      mergedSummary = {
+        ...mergedSummary,
+        platformMetrics: getAdminMetricsSummary(),
+      };
+    }
   }
 
   try {
@@ -542,13 +592,17 @@ app.post('/api/ai/chat', requireRole(['owner', 'accountant', 'admin']), async (r
       businessName: req.authUser!.businessName,
       userName: req.authUser!.fullName,
       isDemoMode,
-      summary,
+      summary: mergedSummary,
       history,
     };
     const reply = await runBusinessAssistantChat(question, context);
     res.json({ reply });
   } catch (err) {
     console.error('Gemini AI chat error:', err);
+    if (err instanceof AiServiceError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     const message = err instanceof Error ? err.message : 'AI service unavailable.';
     res.status(500).json({ error: message });
   }
@@ -557,16 +611,32 @@ app.post('/api/ai/chat', requireRole(['owner', 'accountant', 'admin']), async (r
 app.post('/api/ai/insights', requireRole(['accountant', 'admin']), async (req: AuthenticatedRequest, res) => {
   const body = req.body as Record<string, unknown> | undefined;
   const isDemoMode = Boolean(body?.['isDemoMode']);
-  const summary =
-    body?.['summary'] && typeof body['summary'] === 'object'
+  const clientSummary =
+    body?.['summary'] && typeof body['summary'] === 'object' && !Array.isArray(body['summary'])
       ? (body['summary'] as Record<string, unknown>)
       : {};
 
+  let mergedSummary: Record<string, unknown> = { ...clientSummary };
+  if (!isDemoMode && req.authUser!.role === 'accountant') {
+    const dbData = getAccountantData(req.authUser!.id);
+    if (dbData.clients.length > 0 || dbData.invoices.length > 0) {
+      mergedSummary = {
+        ...mergedSummary,
+        serverClients: dbData.clients,
+        serverInvoices: dbData.invoices,
+      };
+    }
+  }
+
   try {
-    const insights = await generateAccountantAiInsights(summary, isDemoMode);
+    const insights = await generateAccountantAiInsights(mergedSummary, isDemoMode);
     res.json({ insights });
   } catch (err) {
     console.error('Gemini AI insights error:', err);
+    if (err instanceof AiServiceError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     const message = err instanceof Error ? err.message : 'AI insights generation failed.';
     res.status(500).json({ error: message });
   }

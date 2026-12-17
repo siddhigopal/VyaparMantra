@@ -585,24 +585,38 @@ export function AccountantDashboard({ user, authToken, onLogout }: AccountantDas
     },
   ];
 
-  const accountantAiSummary = useMemo(
-    () => ({
+  const accountantAiSummary = useMemo(() => {
+    const totalMonthlyRevenueINR = clients.reduce((s, c) => s + c.monthlyRevenue, 0);
+    const totalMonthlyExpensesINR = clients.reduce((s, c) => s + c.monthlyExpenses, 0);
+    return {
       totalClients: metrics.totalClients,
       activeClients: metrics.activeClients,
       pendingClients: metrics.pendingClients,
-      pendingInvoices: metrics.pendingInvoices,
-      reviewedToday: metrics.reviewedToday,
+      inactiveClients: metrics.inactiveClients,
+      pendingInvoicesCount: metrics.pendingInvoices,
+      reviewedTodayCount: metrics.reviewedToday,
+      totalMonthlyRevenueINR,
+      totalMonthlyExpensesINR,
+      netClientPortfolioProfitINR: totalMonthlyRevenueINR - totalMonthlyExpensesINR,
       clientsMissingGst: clients.filter((c) => !c.gstin).map((c) => c.businessName),
-      flaggedInvoices: invoices
-        .filter((i) => i.verificationStatus === 'flagged' || !i.gstComplete)
-        .map((i) => ({
-          invoiceNumber: i.invoiceNumber,
-          clientName: i.clientName,
-          amount: i.amount,
-        })),
-    }),
-    [metrics, clients, invoices],
-  );
+      clients: clients.map((c) => ({
+        businessName: c.businessName,
+        contactName: c.contactName,
+        gstin: c.gstin || 'MISSING',
+        status: c.status,
+        monthlyRevenueINR: c.monthlyRevenue,
+        monthlyExpensesINR: c.monthlyExpenses,
+      })),
+      invoices: invoices.map((i) => ({
+        invoiceNumber: i.invoiceNumber,
+        clientName: i.clientName,
+        amountINR: i.amount,
+        verificationStatus: i.verificationStatus,
+        gstComplete: i.gstComplete,
+        date: i.date,
+      })),
+    };
+  }, [metrics, clients, invoices]);
 
   return (
     <div className="min-h-screen w-full bg-[#F7F3FF] flex overflow-x-hidden">
@@ -1063,16 +1077,18 @@ export function AccountantDashboard({ user, authToken, onLogout }: AccountantDas
               <section className="lg:col-span-7">
                 <AiAssistantPanel
                   title="VyaparMantra CA & Audit Assistant"
-                  subtitle="Query missing GSTINs, flagged invoices, and client ratios"
+                  subtitle="Query missing GSTINs, pending invoices, expenses, and client ratios"
                   suggestedPrompts={[
                     'Which clients are missing GSTIN details?',
-                    'Summarize my pending and flagged invoices.',
+                    'Which invoices are unpaid or pending verification?',
+                    'Summarize monthly income vs expenses across all clients.',
                     'Which client has the highest monthly profit margin?',
                   ]}
                   summaryPayload={accountantAiSummary}
                   isDemoMode={isDemoMode}
                   authToken={authToken}
                   roleHeader="accountant"
+                  storageKey={`vm_ai_chat_${user.id}_accountant`}
                   expanded
                 />
               </section>

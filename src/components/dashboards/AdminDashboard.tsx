@@ -214,6 +214,7 @@ export function AdminDashboard({ user, authToken, onLogout }: AdminDashboardProp
                 isDemoMode={isDemoMode}
                 authToken={authToken}
                 roleHeader="admin"
+                storageKey={`vm_ai_chat_${user.id}_admin`}
                 expanded
               />
             </section>
