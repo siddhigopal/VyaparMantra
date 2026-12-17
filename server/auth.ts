@@ -1,25 +1,25 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
+import type express from 'express';
+import {
+  persistStore,
+  resetCodesMap,
+  revokedTokensMap,
+  userIdByIdentifier,
+  usersById,
+  type PersistedUserRecord,
+  type StoreRole,
+} from './store.ts';
 
 const scryptAsync = promisify(crypto.scrypt);
 
-export type UserRole = 'owner' | 'accountant' | 'admin';
+export type UserRole = StoreRole;
+export type UserRecord = PersistedUserRecord;
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'siddhigopal53@gmail.com';
-
-export interface UserRecord {
-  id: string;
-  fullName: string;
-  businessName: string;
-  identifier: string; // normalized email or phone
-  displayIdentifier: string;
-  role: UserRole;
-  provider: 'local' | 'google' | 'microsoft' | 'firebase';
-  passwordHash?: string;
-  passwordSalt?: string;
-  createdAt: number;
-}
 
 export interface PublicUser {
   id: string;
@@ -28,19 +28,6 @@ export interface PublicUser {
   identifier: string;
   role: UserRole;
   provider: 'local' | 'google' | 'microsoft' | 'firebase';
-}
-
-interface SessionEntry {
-  userId: string;
-  role: UserRole;
-  expiresAt: number;
-}
-
-interface ResetCodeEntry {
-  userId: string;
-  codeHash: string;
-  expiresAt: number;
-  attempts: number;
 }
 
 interface PendingOAuthState {
@@ -55,12 +42,35 @@ interface CertCacheEntry {
   expiresAt: number;
 }
 
+interface FirebaseAppletConfig {
+  projectId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  firestoreDatabaseId?: string;
+}
+
+interface EmailAuthProbeCache {
+  enabled: boolean;
+  expiresAt: number;
+}
+
+interface StatelessSessionPayload {
+  jti: string;
+  sub: string;
+  fullName: string;
+  businessName: string;
+  identifier: string;
+  role: UserRole;
+  provider: 'local' | 'google' | 'microsoft' | 'firebase';
+  iat: number;
+  exp: number;
+}
+
 const STATE_TTL_MS = 10 * 60 * 1000;
 const RESET_TTL_MS = 10 * 60 * 1000;
 const STANDARD_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const REMEMBER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_USERS = 5000;
-const MAX_SESSIONS = 5000;
 const MAX_STATES = 1000;
 const MAX_RESETS = 1000;
 
@@ -69,47 +79,151 @@ export const OAUTH_SESSION_COOKIE_NAME = 'oauth_session';
 
 const globalStore = globalThis as typeof globalThis & {
   __vmSessionSecret?: string;
-  __vmUsers?: Map<string, UserRecord>;
-  __vmIdentifierIndex?: Map<string, string>;
-  __vmSessions?: Map<string, SessionEntry>;
-  __vmResetCodes?: Map<string, ResetCodeEntry>;
   __vmOAuthStates?: Map<string, PendingOAuthState>;
   __vmFirebaseCerts?: CertCacheEntry;
+  __vmFirebaseConfig?: FirebaseAppletConfig;
+  __vmFirebaseEmailAuthProbe?: EmailAuthProbeCache;
 };
 
 const sessionSecret = (globalStore.__vmSessionSecret ??=
-  process.env['SESSION_SECRET'] || crypto.randomBytes(32).toString('hex'));
+  process.env['SESSION_SECRET']?.trim() || crypto.randomBytes(32).toString('hex'));
 
-const usersById = (globalStore.__vmUsers ??= new Map());
-const userIdByIdentifier = (globalStore.__vmIdentifierIndex ??= new Map());
-const sessions = (globalStore.__vmSessions ??= new Map());
-const resetCodes = (globalStore.__vmResetCodes ??= new Map());
 const pendingOAuthStates = (globalStore.__vmOAuthStates ??= new Map());
 
-export function getAllUsersForAdmin(): PublicUser[] {
-  return Array.from(usersById.values()).map(toPublicUser);
+export function getFirebaseConfig(): FirebaseAppletConfig {
+  if (globalStore.__vmFirebaseConfig) {
+    return globalStore.__vmFirebaseConfig;
+  }
+
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'firebase-applet-config.json'),
+  ];
+
+  for (const cfgPath of candidatePaths) {
+    try {
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      const parsed = JSON.parse(raw) as FirebaseAppletConfig;
+      globalStore.__vmFirebaseConfig = parsed;
+      return parsed;
+    } catch {
+      // Try next path
+    }
+  }
+
+  return {};
 }
 
-export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
-  return raw.replace(/\/+$/, '');
-}
+export async function detectFirebaseEmailAuthEnabled(): Promise<boolean> {
+  const override = process.env['FIREBASE_EMAIL_AUTH_ENABLED']?.trim().toLowerCase();
+  if (override === 'true') return true;
+  if (override === 'false') return false;
 
-export function getExpectedOrigin(): string {
-  return new URL(getAppUrl()).origin;
-}
+  const cached = globalStore.__vmFirebaseEmailAuthProbe;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.enabled;
+  }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  if (!originHeader) return false;
+  const cfg = getFirebaseConfig();
+  if (!cfg.apiKey || !cfg.projectId) {
+    return false;
+  }
+
   try {
-    return originHeader === getExpectedOrigin();
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'vyaparmantra_probe_check@example.invalid',
+          password: 'ProbeCheckPassword123!',
+          returnSecureToken: false,
+        }),
+      },
+    );
+    const data = (await resp.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
+    const msg = String(data?.error?.message || '').toUpperCase();
+    const disabled =
+      msg.includes('OPERATION_NOT_ALLOWED') || msg.includes('PASSWORD_LOGIN_DISABLED');
+    const enabled = !disabled && (resp.ok || msg.includes('EMAIL_NOT_FOUND') || msg.includes('INVALID_LOGIN_CREDENTIALS') || msg.includes('INVALID_PASSWORD'));
+
+    globalStore.__vmFirebaseEmailAuthProbe = {
+      enabled,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    };
+    return enabled;
   } catch {
     return false;
   }
 }
 
-export function getOAuthRedirectUri(provider: 'google' | 'microsoft'): string {
-  return `${getAppUrl()}/auth/callback/${provider}`;
+export function getAllUsersForAdmin(): PublicUser[] {
+  return Array.from(usersById.values()).map(toPublicUser);
+}
+
+export function getAppUrl(req?: express.Request): string {
+  const configured = process.env['APP_URL']?.trim();
+  if (configured && configured !== 'MY_APP_URL') {
+    return configured.replace(/\/+$/, '');
+  }
+  if (req) {
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const host =
+      (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host;
+    if (host) {
+      const forwardedProto = req.headers['x-forwarded-proto'];
+      const protoRaw = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+      const proto = protoRaw?.split(',')[0]?.trim() || (req.secure ? 'https' : 'http');
+      return `${proto}://${host.split(',')[0].trim()}`;
+    }
+  }
+  const vercelUrl = process.env['VERCEL_URL']?.trim();
+  if (vercelUrl) {
+    return vercelUrl.startsWith('http') ? vercelUrl.replace(/\/+$/, '') : `https://${vercelUrl}`;
+  }
+  return 'http://localhost:3000';
+}
+
+export function isAllowedRequestOrigin(req: express.Request): boolean {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return false;
+  try {
+    const originHost = new URL(originHeader).host.toLowerCase();
+    const requestHosts = new Set<string>();
+
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const rawForwarded = Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost;
+    if (rawForwarded) {
+      for (const h of rawForwarded.split(',')) {
+        if (h.trim()) requestHosts.add(h.trim().toLowerCase());
+      }
+    }
+    if (req.headers.host) {
+      requestHosts.add(req.headers.host.trim().toLowerCase());
+    }
+
+    const appUrl = getAppUrl(req);
+    try {
+      requestHosts.add(new URL(appUrl).host.toLowerCase());
+    } catch {
+      // Ignore malformed fallback URL
+    }
+
+    if (process.env['VERCEL_URL']?.trim()) {
+      requestHosts.add(process.env['VERCEL_URL'].trim().toLowerCase());
+    }
+
+    return requestHosts.has(originHost);
+  } catch {
+    return false;
+  }
+}
+
+export function getOAuthRedirectUri(provider: 'google' | 'microsoft', req?: express.Request): string {
+  return `${getAppUrl(req)}/auth/callback/${provider}`;
 }
 
 export function isGoogleOAuthConfigured(): boolean {
@@ -120,7 +234,9 @@ export function isMicrosoftOAuthConfigured(): boolean {
   return Boolean(process.env['MICROSOFT_CLIENT_ID']?.trim() && process.env['MICROSOFT_CLIENT_SECRET']?.trim());
 }
 
-export function normalizeIdentifier(raw: string): { valid: boolean; normalized: string; kind: 'email' | 'mobile' | 'invalid' } {
+export function normalizeIdentifier(
+  raw: string,
+): { valid: boolean; normalized: string; kind: 'email' | 'mobile' | 'invalid' } {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 120) {
     return { valid: false, normalized: '', kind: 'invalid' };
@@ -168,66 +284,81 @@ async function verifyPassword(password: string, expectedHashHex: string, saltHex
   return crypto.timingSafeEqual(derived, expected);
 }
 
-function pruneExpiredSessions(): void {
-  const now = Date.now();
-  for (const [tokenId, entry] of sessions.entries()) {
-    if (entry.expiresAt <= now) sessions.delete(tokenId);
-  }
-  while (sessions.size >= MAX_SESSIONS) {
-    const oldest = sessions.keys().next().value;
-    if (!oldest) break;
-    sessions.delete(oldest);
-  }
-}
-
 export function createSessionToken(user: UserRecord, rememberMe = false): string {
-  pruneExpiredSessions();
-  const tokenId = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
   const ttl = rememberMe ? REMEMBER_SESSION_TTL_MS : STANDARD_SESSION_TTL_MS;
-  sessions.set(tokenId, {
-    userId: user.id,
+  const payload: StatelessSessionPayload = {
+    jti: crypto.randomBytes(16).toString('hex'),
+    sub: user.id,
+    fullName: user.fullName,
+    businessName: user.businessName,
+    identifier: user.displayIdentifier,
     role: user.role,
-    expiresAt: Date.now() + ttl,
-  });
-  const sig = crypto.createHmac('sha256', sessionSecret).update(tokenId).digest('hex');
-  return `${tokenId}.${sig}`;
+    provider: user.provider,
+    iat: now,
+    exp: now + ttl,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', sessionSecret).update(payloadB64).digest('hex');
+  return `${payloadB64}.${sig}`;
 }
 
-export function verifySessionToken(rawToken: string | undefined): { user: UserRecord; tokenId: string } | null {
+export function verifySessionToken(rawToken: string | undefined): { user: UserRecord; tokenId: string; exp: number } | null {
   if (!rawToken || typeof rawToken !== 'string') return null;
   const parts = rawToken.split('.');
   if (parts.length !== 2) return null;
-  const [tokenId, sig] = parts;
-  if (!tokenId || !sig || !/^[a-f0-9]{64}$/.test(tokenId) || !/^[a-f0-9]{64}$/.test(sig)) {
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig || !/^[a-f0-9]{64}$/.test(sig)) {
     return null;
   }
 
-  const expectedSig = crypto.createHmac('sha256', sessionSecret).update(tokenId).digest('hex');
+  const expectedSig = crypto.createHmac('sha256', sessionSecret).update(payloadB64).digest('hex');
   const actualBuf = Buffer.from(sig, 'hex');
   const expectedBuf = Buffer.from(expectedSig, 'hex');
   if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
     return null;
   }
 
-  const entry = sessions.get(tokenId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    sessions.delete(tokenId);
-    return null;
-  }
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as StatelessSessionPayload;
+    if (!payload || !payload.jti || !payload.sub || !payload.exp || payload.exp <= Date.now()) {
+      return null;
+    }
+    if (revokedTokensMap.has(payload.jti)) {
+      return null;
+    }
 
-  const user = usersById.get(entry.userId);
-  if (!user) {
-    sessions.delete(tokenId);
+    const storedUser = usersById.get(payload.sub);
+    if (storedUser) {
+      return { user: storedUser, tokenId: payload.jti, exp: payload.exp };
+    }
+
+    const reconstructed: UserRecord = {
+      id: payload.sub,
+      fullName: payload.fullName,
+      businessName: payload.businessName,
+      identifier: payload.identifier.toLowerCase(),
+      displayIdentifier: payload.identifier,
+      role: payload.role,
+      provider: payload.provider,
+      createdAt: payload.iat || Date.now(),
+    };
+    return { user: reconstructed, tokenId: payload.jti, exp: payload.exp };
+  } catch {
     return null;
   }
-  return { user, tokenId };
 }
 
-export function revokeSessionToken(rawToken: string | undefined): void {
+export async function revokeSessionToken(rawToken: string | undefined): Promise<void> {
   if (!rawToken) return;
-  const [tokenId] = rawToken.split('.');
-  if (tokenId) sessions.delete(tokenId);
+  const verified = verifySessionToken(rawToken);
+  if (!verified) return;
+  const now = Date.now();
+  for (const [id, exp] of revokedTokensMap.entries()) {
+    if (exp <= now) revokedTokensMap.delete(id);
+  }
+  revokedTokensMap.set(verified.tokenId, verified.exp);
+  await persistStore();
 }
 
 // Cryptographic Firebase ID token verification using Google's public x509 certs (zero IAM needed)
@@ -263,6 +394,9 @@ export interface VerifiedFirebaseToken {
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken | null> {
   try {
+    const firebaseConfig = getFirebaseConfig();
+    if (!firebaseConfig.projectId) return null;
+
     const parts = idToken.split('.');
     if (parts.length !== 3) return null;
     const [headerB64, payloadB64, sigB64] = parts;
@@ -312,7 +446,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   }
 }
 
-export function syncFirebaseUserRecord(params: {
+export async function syncFirebaseUserRecord(params: {
   uid: string;
   email: string;
   emailVerified: boolean;
@@ -320,12 +454,11 @@ export function syncFirebaseUserRecord(params: {
   businessName: string;
   requestedRole: UserRole;
   enforceRoleMatch?: boolean;
-}): { ok: true; user: UserRecord } | { ok: false; error: string } {
+}): Promise<{ ok: true; user: UserRecord } | { ok: false; error: string }> {
   const existing = usersById.get(params.uid);
   const isBootstrappedAdmin =
     params.emailVerified && params.email.trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
 
-  // Enforce role safety: non-admins or unverified emails cannot self-assign admin
   const safeRequestedRole: UserRole =
     params.requestedRole === 'admin' && !isBootstrappedAdmin ? 'owner' : params.requestedRole;
 
@@ -366,6 +499,7 @@ export function syncFirebaseUserRecord(params: {
   if (user.identifier) {
     userIdByIdentifier.set(user.identifier, user.id);
   }
+  await persistStore();
   return { ok: true, user };
 }
 
@@ -422,6 +556,7 @@ export async function registerLocalUser(params: {
 
   usersById.set(user.id, user);
   userIdByIdentifier.set(user.identifier, user.id);
+  await persistStore();
   const token = createSessionToken(user, false);
   return { ok: true, user, token };
 }
@@ -452,7 +587,7 @@ export async function authenticateLocalUser(params: {
   if (!user || !user.passwordHash || !user.passwordSalt) {
     return {
       ok: false,
-      error: 'This account uses Google sign-in. Please continue with Google.',
+      error: 'This account uses social sign-in. Please continue with your sign-in provider.',
     };
   }
 
@@ -474,9 +609,10 @@ export async function authenticateLocalUser(params: {
   return { ok: true, user, token };
 }
 
-export function createPasswordResetRequest(identifierRaw: string):
+export async function createPasswordResetRequest(identifierRaw: string): Promise<
   | { ok: true; displayIdentifier: string; previewCode: string }
-  | { ok: false; error: string } {
+  | { ok: false; error: string }
+> {
   const idCheck = normalizeIdentifier(identifierRaw);
   if (!idCheck.valid) {
     return { ok: false, error: 'Please enter a valid registered email address or mobile number.' };
@@ -499,22 +635,24 @@ export function createPasswordResetRequest(identifierRaw: string):
   }
 
   const now = Date.now();
-  for (const [key, entry] of resetCodes.entries()) {
-    if (entry.expiresAt <= now) resetCodes.delete(key);
+  for (const [key, entry] of resetCodesMap.entries()) {
+    if (entry.expiresAt <= now) resetCodesMap.delete(key);
   }
-  while (resetCodes.size >= MAX_RESETS) {
-    const oldest = resetCodes.keys().next().value;
+  while (resetCodesMap.size >= MAX_RESETS) {
+    const oldest = resetCodesMap.keys().next().value;
     if (!oldest) break;
-    resetCodes.delete(oldest);
+    resetCodesMap.delete(oldest);
   }
 
   const code = String(crypto.randomInt(100000, 1000000));
-  resetCodes.set(idCheck.normalized, {
+  resetCodesMap.set(idCheck.normalized, {
+    identifier: idCheck.normalized,
     userId: user.id,
     codeHash: sha256Hex(code),
     expiresAt: now + RESET_TTL_MS,
     attempts: 0,
   });
+  await persistStore();
 
   return {
     ok: true,
@@ -539,51 +677,53 @@ export async function completePasswordReset(params: {
     return { ok: false, error: 'New password must be between 8 and 128 characters.' };
   }
 
-  const entry = resetCodes.get(idCheck.normalized);
+  const entry = resetCodesMap.get(idCheck.normalized);
   if (!entry) {
     return { ok: false, error: 'No active reset request found. Please request a new code.' };
   }
   if (entry.expiresAt <= Date.now()) {
-    resetCodes.delete(idCheck.normalized);
+    resetCodesMap.delete(idCheck.normalized);
+    await persistStore();
     return { ok: false, error: 'Your verification code has expired. Please request a new one.' };
   }
   if (entry.attempts >= 5) {
-    resetCodes.delete(idCheck.normalized);
+    resetCodesMap.delete(idCheck.normalized);
+    await persistStore();
     return { ok: false, error: 'Too many invalid attempts. Please request a new verification code.' };
   }
 
   const actualHash = Buffer.from(sha256Hex(params.code.trim()), 'utf8');
   const expectedHash = Buffer.from(entry.codeHash, 'utf8');
-  const codeValid = actualHash.length === expectedHash.length && crypto.timingSafeEqual(actualHash, expectedHash);
+  const codeValid =
+    actualHash.length === expectedHash.length && crypto.timingSafeEqual(actualHash, expectedHash);
   if (!codeValid) {
     entry.attempts += 1;
+    await persistStore();
     return { ok: false, error: 'Incorrect verification code. Please check and try again.' };
   }
 
   const user = usersById.get(entry.userId);
   if (!user) {
-    resetCodes.delete(idCheck.normalized);
+    resetCodesMap.delete(idCheck.normalized);
+    await persistStore();
     return { ok: false, error: 'Account could not be located.' };
   }
 
   const { hash, salt } = await hashPassword(params.newPassword);
   user.passwordHash = hash;
   user.passwordSalt = salt;
-  resetCodes.delete(idCheck.normalized);
-
-  for (const [tokenId, session] of sessions.entries()) {
-    if (session.userId === user.id) sessions.delete(tokenId);
-  }
+  resetCodesMap.delete(idCheck.normalized);
+  await persistStore();
 
   return { ok: true };
 }
 
-export function upsertOAuthUser(params: {
+export async function upsertOAuthUser(params: {
   email: string;
   fullName: string;
   provider: 'google' | 'microsoft';
   role: UserRole;
-}): { user: UserRecord; token: string } {
+}): Promise<{ user: UserRecord; token: string }> {
   const normalized = params.email.trim().toLowerCase();
   const isBootstrappedAdmin = normalized === BOOTSTRAPPED_ADMIN_EMAIL;
   const safeRole: UserRole =
@@ -618,13 +758,17 @@ export function upsertOAuthUser(params: {
     };
     usersById.set(user.id, user);
     userIdByIdentifier.set(user.identifier, user.id);
+    await persistStore();
   }
 
   const token = createSessionToken(user, true);
   return { user, token };
 }
 
-export function createOAuthState(provider: 'google' | 'microsoft', role: UserRole): { state: string; nonce: string } {
+export function createOAuthState(
+  provider: 'google' | 'microsoft',
+  role: UserRole,
+): { state: string; nonce: string } {
   const now = Date.now();
   for (const [key, entry] of pendingOAuthStates.entries()) {
     if (entry.expiresAt <= now) pendingOAuthStates.delete(key);
@@ -661,7 +805,8 @@ export function consumeOAuthState(
 
   const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
   const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
-  const valid = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+  const valid =
+    expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
   return { valid, role: entry.role };
 }
 

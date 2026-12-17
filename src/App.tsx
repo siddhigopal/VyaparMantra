@@ -38,7 +38,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/config')
+    fetch('/api/auth/config', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: OAuthConfig | null) => {
         if (active && data) setOauthConfig(data);
@@ -79,6 +79,7 @@ export default function App() {
 
         const resp = await fetch('/api/auth/firebase-session', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,

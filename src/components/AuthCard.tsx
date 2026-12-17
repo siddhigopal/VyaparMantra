@@ -72,6 +72,16 @@ function validateStrongPassword(value: string): string | null {
   return null;
 }
 
+async function parseJsonSafe<T>(response: Response): Promise<T | null> {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
 type FieldErrors = Partial<
   Record<'fullName' | 'businessName' | 'email' | 'password' | 'confirmPassword' | 'resetCode' | 'newPassword', string>
 >;
@@ -122,8 +132,22 @@ export function AuthCard({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const useFirebaseEmailAuth =
-    isFirebaseConnected && (oauthConfig?.firebaseEmailAuthEnabled ?? true);
+  const resolveFirebaseEmailAuth = async (): Promise<boolean> => {
+    if (!isFirebaseConnected) return false;
+    if (oauthConfig && typeof oauthConfig.firebaseEmailAuthEnabled === 'boolean') {
+      return oauthConfig.firebaseEmailAuthEnabled;
+    }
+    try {
+      const cfgResp = await fetch('/api/auth/config', { credentials: 'include' });
+      if (cfgResp.ok) {
+        const cfg = (await cfgResp.json()) as OAuthConfig;
+        return Boolean(cfg.firebaseEmailAuthEnabled);
+      }
+    } catch {
+      // Ignore config probe failure and use server auth
+    }
+    return false;
+  };
 
   useEffect(() => {
     const handlePopState = () => {
@@ -205,7 +229,8 @@ export function AuthCard({
     setSubmitting(true);
 
     try {
-      // 1. Try Firebase Email/Password authentication when Firebase is connected
+      // 1. Try Firebase Email/Password authentication only when enabled in Firebase Console
+      const useFirebaseEmailAuth = await resolveFirebaseEmailAuth();
       if (useFirebaseEmailAuth) {
         try {
           const cred = await signInWithFirebaseEmail(trimmedEmail, password);
@@ -243,6 +268,7 @@ export function AuthCard({
           const idToken = await fbUser.getIdToken();
           const sessionResp = await fetch('/api/auth/firebase-session', {
             method: 'POST',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${idToken}`,
@@ -260,11 +286,11 @@ export function AuthCard({
             }),
           });
 
-          const sessionData = (await sessionResp.json()) as { user?: PublicUser; error?: string };
-          if (!sessionResp.ok || !sessionData.user) {
+          const sessionData = await parseJsonSafe<{ user?: PublicUser; error?: string }>(sessionResp);
+          if (!sessionResp.ok || !sessionData?.user) {
             await signOutFirebase().catch(() => {});
             setErrorMessage(
-              sessionData.error || 'Unable to verify role access for this account.',
+              sessionData?.error || 'Unable to verify role access for this account.',
             );
             return;
           }
@@ -311,6 +337,7 @@ export function AuthCard({
       // 2. Express backend scrypt authentication (supports local accounts & preview mode)
       const response = await fetch('/api/auth/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: trimmedEmail,
@@ -319,14 +346,19 @@ export function AuthCard({
           rememberMe,
         }),
       });
-      const data = (await response.json()) as {
+      const data = await parseJsonSafe<{
         user?: PublicUser;
         token?: string;
         error?: string;
-      };
+      }>(response);
 
-      if (!response.ok || !data.user || !data.token) {
-        setErrorMessage(data.error || 'Invalid email or password. Please check your credentials.');
+      if (!response.ok || !data?.user || !data?.token) {
+        setErrorMessage(
+          data?.error ||
+            (!response.ok
+              ? `Login service returned HTTP ${response.status}. Please try again.`
+              : 'Invalid email or password. Please check your credentials.'),
+        );
         return;
       }
 
@@ -378,7 +410,8 @@ export function AuthCard({
     setSubmitting(true);
 
     try {
-      // 1. Create account in Firebase Auth if connected & Email/Password provider is enabled
+      // 1. Create account in Firebase Auth only when Email/Password provider is enabled
+      const useFirebaseEmailAuth = await resolveFirebaseEmailAuth();
       if (useFirebaseEmailAuth) {
         try {
           const cred = await signUpWithFirebaseEmail(trimmedEmail, password);
@@ -388,6 +421,7 @@ export function AuthCard({
           const idToken = await cred.user.getIdToken();
           const sessionResp = await fetch('/api/auth/firebase-session', {
             method: 'POST',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${idToken}`,
@@ -398,10 +432,10 @@ export function AuthCard({
               businessName: trimmedBiz,
             }),
           });
-          const sessionData = (await sessionResp.json()) as { user?: PublicUser; error?: string };
-          if (!sessionResp.ok || !sessionData.user) {
+          const sessionData = await parseJsonSafe<{ user?: PublicUser; error?: string }>(sessionResp);
+          if (!sessionResp.ok || !sessionData?.user) {
             await signOutFirebase().catch(() => {});
-            setErrorMessage(sessionData.error || 'Could not initialize your account profile.');
+            setErrorMessage(sessionData?.error || 'Could not initialize your account profile.');
             return;
           }
 
@@ -433,6 +467,7 @@ export function AuthCard({
       // 2. Backend scrypt registration fallback
       const response = await fetch('/api/auth/register', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: trimmedName,
@@ -442,14 +477,19 @@ export function AuthCard({
           role,
         }),
       });
-      const data = (await response.json()) as {
+      const data = await parseJsonSafe<{
         user?: PublicUser;
         token?: string;
         error?: string;
-      };
+      }>(response);
 
-      if (!response.ok || !data.user || !data.token) {
-        setErrorMessage(data.error || 'Could not create account.');
+      if (!response.ok || !data?.user || !data?.token) {
+        setErrorMessage(
+          data?.error ||
+            (!response.ok
+              ? `Registration service returned HTTP ${response.status}. Please try again.`
+              : 'Could not create account.'),
+        );
         return;
       }
 
@@ -477,6 +517,7 @@ export function AuthCard({
     setSubmitting(true);
 
     try {
+      const useFirebaseEmailAuth = await resolveFirebaseEmailAuth();
       if (useFirebaseEmailAuth) {
         try {
           await sendFirebasePasswordReset(trimmedEmail);
@@ -503,18 +544,19 @@ export function AuthCard({
 
       const response = await fetch('/api/auth/forgot-password', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: trimmedEmail }),
       });
-      const data = (await response.json()) as {
+      const data = await parseJsonSafe<{
         ok?: boolean;
         message?: string;
         previewCode?: string;
         error?: string;
-      };
+      }>(response);
 
-      if (!response.ok || !data.ok) {
-        setErrorMessage(data.error || 'No account found matching that email address.');
+      if (!response.ok || !data?.ok) {
+        setErrorMessage(data?.error || 'No account found matching that email address.');
         return;
       }
 
@@ -552,6 +594,7 @@ export function AuthCard({
     try {
       const response = await fetch('/api/auth/reset-password', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: email.trim(),
@@ -559,10 +602,10 @@ export function AuthCard({
           newPassword,
         }),
       });
-      const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
+      const data = await parseJsonSafe<{ ok?: boolean; message?: string; error?: string }>(response);
 
-      if (!response.ok || !data.ok) {
-        setErrorMessage(data.error || 'Could not verify code.');
+      if (!response.ok || !data?.ok) {
+        setErrorMessage(data?.error || 'Could not verify code.');
         return;
       }
 

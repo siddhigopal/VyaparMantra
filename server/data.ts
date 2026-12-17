@@ -1,63 +1,20 @@
 import crypto from 'node:crypto';
+import {
+  acctClientStore,
+  acctInvoiceStore,
+  ownerInvStore,
+  ownerTxStore,
+  persistStore,
+  type PersistedAccountantClient,
+  type PersistedAccountantInvoice,
+  type PersistedOwnerInventory,
+  type PersistedOwnerTransaction,
+} from './store.ts';
 
-export interface OwnerTransactionRecord {
-  id: string;
-  ownerId: string;
-  type: 'sale' | 'expense' | 'purchase' | 'udhaar';
-  title: string;
-  partyName: string;
-  category: string;
-  amount: number;
-  status: 'paid' | 'pending' | 'overdue';
-  date: string;
-}
-
-export interface OwnerInventoryRecord {
-  id: string;
-  ownerId: string;
-  name: string;
-  sku: string;
-  quantity: number;
-  reorderLevel: number;
-  unitPrice: number;
-  unitsSold: number;
-  growthPct: number;
-  imageKey: string;
-}
-
-export interface AccountantClientRecord {
-  id: string;
-  accountantId: string;
-  businessName: string;
-  contactName: string;
-  gstin: string;
-  status: 'active' | 'pending' | 'inactive';
-  monthlyRevenue: number;
-  monthlyExpenses: number;
-}
-
-export interface AccountantInvoiceRecord {
-  id: string;
-  accountantId: string;
-  invoiceNumber: string;
-  clientName: string;
-  amount: number;
-  verificationStatus: 'pending' | 'verified' | 'flagged';
-  gstComplete: boolean;
-  date: string;
-}
-
-const globalData = globalThis as typeof globalThis & {
-  __vmOwnerTx?: Map<string, OwnerTransactionRecord[]>;
-  __vmOwnerInv?: Map<string, OwnerInventoryRecord[]>;
-  __vmAcctClients?: Map<string, AccountantClientRecord[]>;
-  __vmAcctInvoices?: Map<string, AccountantInvoiceRecord[]>;
-};
-
-const ownerTxStore: Map<string, OwnerTransactionRecord[]> = (globalData.__vmOwnerTx ??= new Map());
-const ownerInvStore: Map<string, OwnerInventoryRecord[]> = (globalData.__vmOwnerInv ??= new Map());
-const acctClientStore: Map<string, AccountantClientRecord[]> = (globalData.__vmAcctClients ??= new Map());
-const acctInvoiceStore: Map<string, AccountantInvoiceRecord[]> = (globalData.__vmAcctInvoices ??= new Map());
+export type OwnerTransactionRecord = PersistedOwnerTransaction;
+export type OwnerInventoryRecord = PersistedOwnerInventory;
+export type AccountantClientRecord = PersistedAccountantClient;
+export type AccountantInvoiceRecord = PersistedAccountantInvoice;
 
 export function getOwnerData(ownerId: string) {
   return {
@@ -66,10 +23,10 @@ export function getOwnerData(ownerId: string) {
   };
 }
 
-export function addOwnerTransaction(
+export async function addOwnerTransaction(
   ownerId: string,
   input: Omit<OwnerTransactionRecord, 'id' | 'ownerId'>,
-): OwnerTransactionRecord {
+): Promise<OwnerTransactionRecord> {
   const list = ownerTxStore.get(ownerId) || [];
   const item: OwnerTransactionRecord = {
     ...input,
@@ -77,25 +34,27 @@ export function addOwnerTransaction(
     ownerId,
   };
   ownerTxStore.set(ownerId, [item, ...list].slice(0, 500));
+  await persistStore();
   return item;
 }
 
-export function updateOwnerTransactionStatus(
+export async function updateOwnerTransactionStatus(
   ownerId: string,
   txId: string,
   status: 'paid' | 'pending' | 'overdue',
-): OwnerTransactionRecord | null {
+): Promise<OwnerTransactionRecord | null> {
   const list = ownerTxStore.get(ownerId) || [];
   const target = list.find((t) => t.id === txId);
   if (!target) return null;
   target.status = status;
+  await persistStore();
   return target;
 }
 
-export function addOwnerInventory(
+export async function addOwnerInventory(
   ownerId: string,
   input: Omit<OwnerInventoryRecord, 'id' | 'ownerId'>,
-): OwnerInventoryRecord {
+): Promise<OwnerInventoryRecord> {
   const list = ownerInvStore.get(ownerId) || [];
   const item: OwnerInventoryRecord = {
     ...input,
@@ -103,6 +62,7 @@ export function addOwnerInventory(
     ownerId,
   };
   ownerInvStore.set(ownerId, [item, ...list].slice(0, 500));
+  await persistStore();
   return item;
 }
 
@@ -113,10 +73,10 @@ export function getAccountantData(accountantId: string) {
   };
 }
 
-export function addAccountantClient(
+export async function addAccountantClient(
   accountantId: string,
   input: Omit<AccountantClientRecord, 'id' | 'accountantId'>,
-): AccountantClientRecord {
+): Promise<AccountantClientRecord> {
   const list = acctClientStore.get(accountantId) || [];
   const client: AccountantClientRecord = {
     ...input,
@@ -124,13 +84,14 @@ export function addAccountantClient(
     accountantId,
   };
   acctClientStore.set(accountantId, [client, ...list].slice(0, 500));
+  await persistStore();
   return client;
 }
 
-export function addAccountantInvoice(
+export async function addAccountantInvoice(
   accountantId: string,
   input: Omit<AccountantInvoiceRecord, 'id' | 'accountantId'>,
-): AccountantInvoiceRecord {
+): Promise<AccountantInvoiceRecord> {
   const list = acctInvoiceStore.get(accountantId) || [];
   const invoice: AccountantInvoiceRecord = {
     ...input,
@@ -138,18 +99,20 @@ export function addAccountantInvoice(
     accountantId,
   };
   acctInvoiceStore.set(accountantId, [invoice, ...list].slice(0, 500));
+  await persistStore();
   return invoice;
 }
 
-export function updateAccountantInvoiceStatus(
+export async function updateAccountantInvoiceStatus(
   accountantId: string,
   invoiceId: string,
   verificationStatus: 'pending' | 'verified' | 'flagged',
-): AccountantInvoiceRecord | null {
+): Promise<AccountantInvoiceRecord | null> {
   const list = acctInvoiceStore.get(accountantId) || [];
   const target = list.find((inv) => inv.id === invoiceId);
   if (!target) return null;
   target.verificationStatus = verificationStatus;
+  await persistStore();
   return target;
 }
 
